@@ -7,25 +7,29 @@ import { PlcTreeNode } from './plc-tree-protocol';
 // import { XMLBuilder } from 'fast-xml-parser';
 import { URI } from '@theia/core/lib/common';
 import { BinaryBuffer } from '@theia/core/lib/common/buffer';
+import { NodeTransformer } from '../transformers/plc-transformer-protocol';
+import { PouTransformer } from '../transformers/pou-transformer';
+import { VariablesTransformer } from '../transformers/variables-transformer';
+import { BodyTransformer } from '../transformers/body-transformer';
+import { ResourceTransformer } from '../transformers/resource-transformer';
 
-const CATEGORY_TO_XML_SCOPE: Record<string, string> = {
-    'Local': 'localVars',
-    'Input': 'inputVars',
-    'Output': 'outputVars',
-    'InOut': 'inOutVars',
-    'External': 'externalVars',
-    'Global': 'globalVars'
-};
 
+const HANDLED_TYPES: string[] = ['POUVariables', 'POUBody', 'Task', 'POUInstance', 'GlobalVars'];
 @injectable()
 export class PlcEntityManager {
     private dirty = false;
     private rootItem: PlcItem | undefined;
     private currentSelection: PlcTreeNode | undefined;
+    private transformers: Map<string, NodeTransformer> = new Map();
 
-    @inject(PlcXmlParser) protected readonly xmlParser: PlcXmlParser;
-    @inject(FileService) protected readonly fileService: FileService;
-    @inject(WorkspaceService) protected readonly workspaceService: WorkspaceService;
+   constructor(
+        @inject(PlcXmlParser) protected readonly xmlParser: PlcXmlParser,
+        @inject(FileService) protected readonly fileService: FileService,
+        @inject(WorkspaceService) protected readonly workspaceService: WorkspaceService,
+    ) {
+        // 在构造函数中注册所有转换器
+        this.registerTransformers();
+    }
 
     // 数据变更事件：通知 TreeModel 重新渲染
     protected readonly onDataChangedEmitter = new Emitter<PlcItem>();
@@ -40,6 +44,23 @@ export class PlcEntityManager {
         this.rootItem = root;
         console.log(`[Manager] Root set: ${root.name}, Children: ${root.children?.length || 0}`);
         this.onDataChangedEmitter.fire(root);
+    }
+
+    private registerTransformers(): void {
+        const list: NodeTransformer[] = [
+            new PouTransformer(),
+            new VariablesTransformer(),
+            new BodyTransformer(),
+            new ResourceTransformer(),
+            // 未来可以继续添加 DataTypeTransformer, ResourceTransformer 等
+        ];
+        list.forEach(t => {
+            this.transformers.set(t.type, t);
+            // 特殊处理：让 VariablesTransformer 也能处理 GlobalVars 类型
+            if (t.type === 'POUVariables') {
+                this.transformers.set('GlobalVars', t);
+            }
+        });
     }
 
     /** 2. 获取根数据 */
@@ -115,10 +136,11 @@ export class PlcEntityManager {
         }
             
         else if (nodeKind === 'Resource') {
-            // 如果以后有 Resource 的特定子节点，可以在这里扩展
             newItem.children = [
-                { id: `res:${name}:tasks`, name: 'Tasks', type: 'Tasks', children: [] }
+                { id: `res:${name}:tasks`, name: 'Tasks', type: 'Folder' as any }, // 修改为 Folder 类型更通用
+                { id: `res:${name}:globals`, name: 'GlobalVars', type: 'GlobalVars' as any, metadata: { variables: [] } }
             ];
+            console.log('3. Resource Structure initialized with Tasks folder and GlobalVars node.');
         }
 
         // B. 挂载到内存树
@@ -220,31 +242,20 @@ export class PlcEntityManager {
 
     updateNodeMetadata(id: string, metadata: any): void {
         const item = this.findItemById(id);
-        if (!item) {
-            console.error(`❌ [Manager] Cannot find node to update: ${id}`);
-            return;
-        }
-
-        // 🟢 增加详细追踪
-        console.group(`💾 [Manager] Updating Metadata for: ${id}`);
-        console.log('Old Vars Count:', item.metadata?.variables?.length || 0);
-        console.log('New Vars Count:', metadata.variables?.length || 0);
-
-        if (metadata.variables && metadata.variables.length === 0) {
-            console.warn('⚠️ [Manager] Attempting to set variables to an EMPTY array!');
-        }
+        if (!item) return;
 
         item.metadata = { ...item.metadata, ...metadata };
         
-        // 同步给父节点（POU）
-        const parentId = id.split(':vars')[0];
-        const parentPOU = this.findItemById(parentId);
-        if (parentPOU && metadata.variables) {
-            parentPOU.metadata = { ...parentPOU.metadata, variables: metadata.variables };
+        // 自动寻找父节点并同步变量（如果当前是变量节点）
+        if (item.type === 'POUVariables' || item.type === 'GlobalVars') {
+            const parent = this.findParentOf(id, this.rootItem);
+            if (parent && metadata.variables) {
+                parent.metadata = { ...parent.metadata, variables: metadata.variables };
+            }
         }
 
         this.dirty = true;
-        console.groupEnd();
+        this.onDataChangedEmitter.fire(this.rootItem!); 
     }
 
     /** 8. 辅助：持久化整个项目 XML */
@@ -282,184 +293,279 @@ export class PlcEntityManager {
         }
     }
 
+    // getSerializedXml(): string {
+    //     console.log('DEBUG: Full Memory Tree', JSON.stringify(this.rootItem, null, 2));
+    //     if (!this.rootItem) throw new Error('Root item is missing');
+
+    //     // 【调试点 1】：检查内存树状态
+    //     console.group('🔍 [Debug] XML Serialization Started');
+    //     console.log('Root Name:', this.rootItem.name);
+
+    //     // 检查 POUs 文件夹是否存在
+    //     const pousFolder = this.rootItem.children?.find(c => c.type === 'POUs');
+    //     console.log('POUs Folder found:', !!pousFolder, 'Children count:', pousFolder?.children?.length);
+    //     // 1. 获取当前时间（格式化为 XML 标准格式）
+    //     const now = new Date().toISOString().split('.')[0]; 
+
+    //     // 2. 这里的骨架是固定的，符合你提供的标准格式
+    //     let xml = `<?xml version='1.0' encoding='utf-8'?>
+    // <project xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.plcopen.org/xml/tc6_0201">
+    // <fileHeader companyName="OpenSourceAI" productName="GeminiPLC" productVersion="1" creationDateTime="${now}"/>
+    // <contentHeader name="${this.rootItem.name || '未命名'}" modificationDateTime="${now}">
+    //     <coordinateInfo>
+    //     <fbd><scaling x="0" y="0"/></fbd>
+    //     <ld><scaling x="0" y="0"/></ld>
+    //     <sfc><scaling x="0" y="0"/></sfc>
+    //     </coordinateInfo>
+    // </contentHeader>
+    // <types>
+    //     <dataTypes>
+    //     ${this.serializeByKind('DataType')}
+    //     </dataTypes>
+    //     <pous>
+    //     ${this.serializeByKind('POU')}
+    //     </pous>
+    // </types>
+    // <instances>
+    //     <configurations>
+    //     <configuration name="config">
+    //         ${this.serializeByKind('Resource')}
+    //     </configuration>
+    //     </configurations>
+    // </instances>
+    // </project>`;
+
+    //     return xml;
+    // }
+
+    // /** 找到所有属于该类型的节点并序列化它们 */
+    // private serializeByKind(kind: 'POU' | 'Resource' | 'DataType'): string {
+    //     const nodes: PlcItem[] = [];
+        
+    //     // 简单的递归查找函数
+    //     const collect = (item: PlcItem) => {
+    //         if (item.type === kind) nodes.push(item);
+    //         item.children?.forEach(collect);
+    //     };
+
+    //     if (this.rootItem) collect(this.rootItem);
+
+    //     // 调用之前的 serializeNode 处理这些节点
+    //     return nodes.map(node => this.serializeNode(node, 3)).join('\n');
+    // }
+    // private serializeNode(item: PlcItem, depth: number): string {
+    //     const indent = '  '.repeat(depth);
+    //     let nodeXml = '';
+
+    //     // 【调试点 2】：监控每个节点的序列化过程
+    //     console.log(`${indent}> Serializing: [${item.type}] ${item.name}`);
+
+    //     switch (item.type) {
+    //         case 'POU':
+    //             if (!item.metadata?.pouType) {
+    //                 console.warn(`⚠️ [Serialize] POU "${item.name}" missing pouType, defaulting to 'program'`);
+    //             }
+    //             const pType = item.metadata?.pouType || 'program';
+    //             nodeXml += `${indent}<pou name="${item.name}" pouType="${pType}">\n`;
+    //             nodeXml += this.serializeChildren(item, depth + 1);
+    //             nodeXml += `${indent}</pou>\n`;
+    //             break;
+
+    //         case 'POUVariables':
+    //             nodeXml += `${indent}<interface>\n`;
+                
+    //             // 1. 处理函数返回类型 (如果有)
+    //             if (item.metadata?.returnType) {
+    //                 const rt = item.metadata.returnType.toUpperCase();
+    //                 nodeXml += `${indent}  <returnType><${rt}/></returnType>\n`;
+    //             }
+
+    //             // 2. 按分类对变量进行分组
+    //             const vars = item.metadata?.variables || [];
+    //             const groupedVars: Record<string, any[]> = {};
+
+    //             vars.forEach((v: any) => {
+    //                 // 获取对应的 XML 标签名，默认为 localVars
+    //                 const scope = CATEGORY_TO_XML_SCOPE[v.category] || 'localVars';
+    //                 if (!groupedVars[scope]) {
+    //                     groupedVars[scope] = [];
+    //                 }
+    //                 groupedVars[scope].push(v);
+    //             });
+
+    //             // 3. 按照 PLC 标准标签顺序循环生成 XML
+    //             // 顺序通常为: inputVars -> outputVars -> inOutVars -> localVars -> externalVars
+    //             const scopeOrder = ['inputVars', 'outputVars', 'inOutVars', 'localVars', 'externalVars', 'globalVars'];
+
+    //             scopeOrder.forEach(scopeTag => {
+    //                 const group = groupedVars[scopeTag];
+    //                 if (group && group.length > 0) {
+    //                     nodeXml += `${indent}  <${scopeTag}>\n`;
+    //                     group.forEach((v: any) => {
+    //                         const typeName = (v.type || 'INT').toUpperCase();
+    //                         nodeXml += `${indent}    <variable name="${v.name}">\n`;
+    //                         nodeXml += `${indent}      <type><${typeName}/></type>\n`;
+    //                         // 如果有初始值，可以在这里扩展
+    //                         if (v.initialValue) {
+    //                             nodeXml += `${indent}      <initialValue><simpleValue value="${v.initialValue}"/></initialValue>\n`;
+    //                         }
+    //                         // 如果有文档，可以在这里扩展
+    //                         if (v.documentation) {
+    //                             nodeXml += `${indent}      <documentation><xhtml:p><![CDATA[${v.documentation}]]></xhtml:p></documentation>\n`;
+    //                         }
+    //                         nodeXml += `${indent}    </variable>\n`;
+    //                     });
+    //                     nodeXml += `${indent}  </${scopeTag}>\n`;
+    //                 }
+    //             });
+
+    //             nodeXml += `${indent}</interface>\n`;
+    //             break;
+
+    //         case 'POUBody':
+    //             const lang = item.metadata?.language || 'ST';
+    //             const code = item.bodyText || item.metadata?.content || '';
+    //             if (!code) console.warn(`${indent}  ⚠️ [Serialize] POUBody for ${item.id} is EMPTY!`);
+    //             nodeXml += `${indent}<body>\n`;
+    //             nodeXml += `${indent}  <${lang}>\n`;
+    //             nodeXml += `${indent}    <xhtml:p><![CDATA[${code}]]></xhtml:p>\n`;
+    //             nodeXml += `${indent}  </${lang}>\n`;
+    //             nodeXml += `${indent}</body>\n`;
+    //             break;
+
+    //         case 'Resource':
+    //             nodeXml += `${indent}<resource name="${item.name}">\n`;
+    //             nodeXml += this.serializeChildren(item, depth + 1);
+    //             // 这里可以根据需要手动添加期望结果中的 globalVars 桩代码
+    //             nodeXml += `${indent}</resource>\n`;
+    //             break;
+
+    //         case 'Task':
+              
+    //             const prio = item.metadata?.priority ?? 0;
+    //             const interval = item.metadata?.interval ?? 'T#20ms';
+    //             nodeXml += `${indent}<task name="${item.name}" priority="${prio}" interval="${interval}">\n`;
+    //             // 检查是否有 pouInstance 类型的子节点
+    //             if (item.children) {
+    //                 item.children.forEach(child => {
+    //                     if (child.type === 'POUInstance' as any) {
+    //                         nodeXml += `${indent}  <pouInstance name="${child.name}" typeName="${child.metadata?.typeName || 'program0'}"/>\n`;
+    //                     }
+    //                 });
+    //             }
+    //             nodeXml += `${indent}</task>\n`;
+    //             break;
+    //         case 'DataType':
+    //             nodeXml += `${indent}<dataType name="${item.name}">\n`;
+    //             nodeXml += `${indent}  <baseType><${(item.metadata?.baseType || 'INT').toUpperCase()}/></baseType>\n`;
+    //             nodeXml += `${indent}</dataType>\n`;
+    //             break;
+    //         default:
+    //             // 遇到文件夹等中间节点，直接跳过标签，继续处理子节点
+    //             nodeXml += this.serializeChildren(item, depth);
+    //             break;
+    //     }
+
+    //     return nodeXml;
+    // }
+
+    // private serializeChildren(item: PlcItem, depth: number): string {
+    //     if (!item.children || item.children.length === 0) return '';
+    //     return item.children.map(child => this.serializeNode(child, depth)).join('');
+    // }
+
+    /** 修改后的序列化入口 */
     getSerializedXml(): string {
-        console.log('DEBUG: Full Memory Tree', JSON.stringify(this.rootItem, null, 2));
         if (!this.rootItem) throw new Error('Root item is missing');
+        const now = new Date().toISOString().split('.')[0];
 
-        // 【调试点 1】：检查内存树状态
-        console.group('🔍 [Debug] XML Serialization Started');
-        console.log('Root Name:', this.rootItem.name);
+        const resources = this.serializeByKind('Resource').trim();
+        const projectGlobals = this.serializeProjectLevelGlobals().trim();
+        
+        // 查找顶层配置节点 (用于拿 Config 级别的全局变量)
+        // const configFolder = this.rootItem.children?.find(c => c.type === 'Configurations');
 
-        // 检查 POUs 文件夹是否存在
-        const pousFolder = this.rootItem.children?.find(c => c.type === 'POUs');
-        console.log('POUs Folder found:', !!pousFolder, 'Children count:', pousFolder?.children?.length);
-        // 1. 获取当前时间（格式化为 XML 标准格式）
-        const now = new Date().toISOString().split('.')[0]; 
-
-        // 2. 这里的骨架是固定的，符合你提供的标准格式
-        let xml = `<?xml version='1.0' encoding='utf-8'?>
-    <project xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.plcopen.org/xml/tc6_0201">
-    <fileHeader companyName="OpenSourceAI" productName="GeminiPLC" productVersion="1" creationDateTime="${now}"/>
-    <contentHeader name="${this.rootItem.name || '未命名'}" modificationDateTime="${now}">
-        <coordinateInfo>
-        <fbd><scaling x="0" y="0"/></fbd>
-        <ld><scaling x="0" y="0"/></ld>
-        <sfc><scaling x="0" y="0"/></sfc>
-        </coordinateInfo>
-    </contentHeader>
-    <types>
-        <dataTypes>
-        ${this.serializeByKind('DataType')}
-        </dataTypes>
-        <pous>
-        ${this.serializeByKind('POU')}
-        </pous>
-    </types>
-    <instances>
-        <configurations>
-        <configuration name="config">
-            ${this.serializeByKind('Resource')}
-        </configuration>
-        </configurations>
-    </instances>
-    </project>`;
-
-        return xml;
+        return `<?xml version='1.0' encoding='utf-8'?>
+<project xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.plcopen.org/xml/tc6_0201">
+  <fileHeader companyName="OpenSourceAI" productName="GeminiPLC" productVersion="1" creationDateTime="${now}"/>
+  <contentHeader name="${this.rootItem.name || 'PLC_Project'}" modificationDateTime="${now}">
+    <coordinateInfo><fbd><scaling x="0" y="0"/></fbd><ld><scaling x="0" y="0"/></ld><sfc><scaling x="0" y="0"/></sfc></coordinateInfo>
+  </contentHeader>
+  <types>
+    <dataTypes>${this.serializeByKind('DataType')}</dataTypes>
+    <pous>${this.serializeByKind('POU')}</pous>
+  </types>
+  <instances>
+    <configurations>
+      <configuration name="config">
+        ${resources ? '\n        ' + resources : ''}
+        ${projectGlobals ? '\n        ' + projectGlobals : ''}
+      </configuration>
+    </configurations>
+  </instances>
+</project>`;
     }
 
-    /** 找到所有属于该类型的节点并序列化它们 */
-    private serializeByKind(kind: 'POU' | 'Resource' | 'DataType'): string {
+    private serializeProjectLevelGlobals(): string {
+        const projectGlobals: any[] = [];
+
+        // 逻辑：遍历整棵树，收集所有 GlobalVars，但排除掉在 Resource 节点下的变量
+        const collectFilteredGlobals = (item: PlcItem, isInResource: boolean) => {
+            const currentIsResource = isInResource || item.type === 'Resource';
+            
+            if (item.type === 'GlobalVars' && !isInResource) {
+                // 如果找到了 GlobalVars，且当前路径不经过 Resource，记录它的变量
+                if (item.metadata?.variables) {
+                    projectGlobals.push(...item.metadata.variables);
+                }
+            }
+            
+            item.children?.forEach(child => collectFilteredGlobals(child, currentIsResource));
+        };
+
+        if (this.rootItem) {
+            collectFilteredGlobals(this.rootItem, false);
+        }
+
+        if (projectGlobals.length === 0) return '';
+
+        // 使用 ResourceTransformer 提供的纯净渲染方法
+        return new ResourceTransformer().renderPureGlobalVars(projectGlobals, 4);
+    }
+    private serializeByKind(kind: string): string {
         const nodes: PlcItem[] = [];
-        
-        // 简单的递归查找函数
         const collect = (item: PlcItem) => {
             if (item.type === kind) nodes.push(item);
             item.children?.forEach(collect);
         };
-
         if (this.rootItem) collect(this.rootItem);
 
-        // 调用之前的 serializeNode 处理这些节点
-        return nodes.map(node => this.serializeNode(node, 3)).join('\n');
+        return nodes.map(node => {
+            // 同样在这里确保调用时参数匹配
+            const t = this.transformers.get(node.type);
+            return t ? t.serialize(node, 4, (n, d) => this.serializeChildren(n, d)) : '';
+        }).join('\n');
     }
+
     private serializeNode(item: PlcItem, depth: number): string {
-        const indent = '  '.repeat(depth);
-        let nodeXml = '';
-
-        // 【调试点 2】：监控每个节点的序列化过程
-        console.log(`${indent}> Serializing: [${item.type}] ${item.name}`);
-
-        switch (item.type) {
-            case 'POU':
-                if (!item.metadata?.pouType) {
-                    console.warn(`⚠️ [Serialize] POU "${item.name}" missing pouType, defaulting to 'program'`);
-                }
-                const pType = item.metadata?.pouType || 'program';
-                nodeXml += `${indent}<pou name="${item.name}" pouType="${pType}">\n`;
-                nodeXml += this.serializeChildren(item, depth + 1);
-                nodeXml += `${indent}</pou>\n`;
-                break;
-
-            case 'POUVariables':
-                nodeXml += `${indent}<interface>\n`;
-                
-                // 1. 处理函数返回类型 (如果有)
-                if (item.metadata?.returnType) {
-                    const rt = item.metadata.returnType.toUpperCase();
-                    nodeXml += `${indent}  <returnType><${rt}/></returnType>\n`;
-                }
-
-                // 2. 按分类对变量进行分组
-                const vars = item.metadata?.variables || [];
-                const groupedVars: Record<string, any[]> = {};
-
-                vars.forEach((v: any) => {
-                    // 获取对应的 XML 标签名，默认为 localVars
-                    const scope = CATEGORY_TO_XML_SCOPE[v.category] || 'localVars';
-                    if (!groupedVars[scope]) {
-                        groupedVars[scope] = [];
-                    }
-                    groupedVars[scope].push(v);
-                });
-
-                // 3. 按照 PLC 标准标签顺序循环生成 XML
-                // 顺序通常为: inputVars -> outputVars -> inOutVars -> localVars -> externalVars
-                const scopeOrder = ['inputVars', 'outputVars', 'inOutVars', 'localVars', 'externalVars', 'globalVars'];
-
-                scopeOrder.forEach(scopeTag => {
-                    const group = groupedVars[scopeTag];
-                    if (group && group.length > 0) {
-                        nodeXml += `${indent}  <${scopeTag}>\n`;
-                        group.forEach((v: any) => {
-                            const typeName = (v.type || 'INT').toUpperCase();
-                            nodeXml += `${indent}    <variable name="${v.name}">\n`;
-                            nodeXml += `${indent}      <type><${typeName}/></type>\n`;
-                            // 如果有初始值，可以在这里扩展
-                            if (v.initialValue) {
-                                nodeXml += `${indent}      <initialValue><simpleValue value="${v.initialValue}"/></initialValue>\n`;
-                            }
-                            // 如果有文档，可以在这里扩展
-                            if (v.documentation) {
-                                nodeXml += `${indent}      <documentation><xhtml:p><![CDATA[${v.documentation}]]></xhtml:p></documentation>\n`;
-                            }
-                            nodeXml += `${indent}    </variable>\n`;
-                        });
-                        nodeXml += `${indent}  </${scopeTag}>\n`;
-                    }
-                });
-
-                nodeXml += `${indent}</interface>\n`;
-                break;
-
-            case 'POUBody':
-                const lang = item.metadata?.language || 'ST';
-                const code = item.bodyText || item.metadata?.content || '';
-                if (!code) console.warn(`${indent}  ⚠️ [Serialize] POUBody for ${item.id} is EMPTY!`);
-                nodeXml += `${indent}<body>\n`;
-                nodeXml += `${indent}  <${lang}>\n`;
-                nodeXml += `${indent}    <xhtml:p><![CDATA[${code}]]></xhtml:p>\n`;
-                nodeXml += `${indent}  </${lang}>\n`;
-                nodeXml += `${indent}</body>\n`;
-                break;
-
-            case 'Resource':
-                nodeXml += `${indent}<resource name="${item.name}">\n`;
-                nodeXml += this.serializeChildren(item, depth + 1);
-                // 这里可以根据需要手动添加期望结果中的 globalVars 桩代码
-                nodeXml += `${indent}</resource>\n`;
-                break;
-
-            case 'Task':
-              
-                const prio = item.metadata?.priority ?? 0;
-                const interval = item.metadata?.interval ?? 'T#20ms';
-                nodeXml += `${indent}<task name="${item.name}" priority="${prio}" interval="${interval}">\n`;
-                // 检查是否有 pouInstance 类型的子节点
-                if (item.children) {
-                    item.children.forEach(child => {
-                        if (child.type === 'POUInstance' as any) {
-                            nodeXml += `${indent}  <pouInstance name="${child.name}" typeName="${child.metadata?.typeName || 'program0'}"/>\n`;
-                        }
-                    });
-                }
-                nodeXml += `${indent}</task>\n`;
-                break;
-            case 'DataType':
-                nodeXml += `${indent}<dataType name="${item.name}">\n`;
-                nodeXml += `${indent}  <baseType><${(item.metadata?.baseType || 'INT').toUpperCase()}/></baseType>\n`;
-                nodeXml += `${indent}</dataType>\n`;
-                break;
-            default:
-                // 遇到文件夹等中间节点，直接跳过标签，继续处理子节点
-                nodeXml += this.serializeChildren(item, depth);
-                break;
+        // 1. 如果是被“大节点”接管的子类型，直接跳过
+        if (HANDLED_TYPES.includes(item.type as string)) {
+            return '';
         }
 
-        return nodeXml;
+        const transformer = this.transformers.get(item.type);
+        if (transformer) {
+            // 2. 传递 3 个参数，修复 TS(2554) 报错
+            // 传入 (node, d) => this.serializeChildren(node, d) 作为第三个参数
+            return transformer.serialize(item, depth, (node, d) => this.serializeChildren(node, d));
+        }
+
+        // 3. 默认递归处理文件夹等容器
+        return this.serializeChildren(item, depth);
     }
 
     private serializeChildren(item: PlcItem, depth: number): string {
-        if (!item.children || item.children.length === 0) return '';
+        if (!item.children) return '';
         return item.children.map(child => this.serializeNode(child, depth)).join('');
     }
 

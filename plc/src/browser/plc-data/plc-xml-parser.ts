@@ -16,8 +16,8 @@ const XML_SCOPE_TO_UI_CATEGORY: Record<string, string> = {
 
 export type PlcItemType = 
     | 'Project' | 'POUs' | 'POU' | 'POUVariables' | 'POUBody' 
-    | 'Resources' | 'Resource' | 'Tasks' | 'Task' 
-    | 'DataTypes' | 'DataType' | 'GlobalVars';
+    | 'Resources' | 'Resource' | 'Tasks' | 'Task' | 'POUInstance' 
+    | 'DataTypes' | 'DataType' | 'GlobalVars'| 'Configurations';
 
 export interface PlcItem {
     id: string;
@@ -279,19 +279,36 @@ export class PlcXmlParser {
                     const instRaw = t.pouInstance;
                     const instList = Array.isArray(instRaw) ? instRaw : (instRaw ? [instRaw] : []);
                     
-                    tasksFolder.children!.push({
+                    // 创建 Task 节点
+                    const taskNode: PlcItem = {
                         id: `task:${t.name}`,
                         name: t.name,
                         type: 'Task',
                         metadata: { 
                             priority: t.priority, 
                             interval: t.interval,
+                            // 保留一份 metadata 作为备选，但这不是序列化主路径
                             instances: instList.map((ins: any) => ({ 
                                 name: ins.name, 
                                 typeName: ins.typeName 
                             }))
-                        }
+                        },
+                        children: [] // 🌟 必须初始化 children
+                    };
+
+                    // 🌟 修复：将 pouInstance 转换为真正的 PlcItem 节点
+                    instList.forEach((ins: any) => {
+                        taskNode.children!.push({
+                            id: `ins:${ins.name}`,
+                            name: ins.name,
+                            type: 'POUInstance',
+                            metadata: {
+                                typeName: ins.typeName // 序列化器会读取这个字段
+                            }
+                        });
                     });
+
+                    tasksFolder.children!.push(taskNode);
                 });
 
                 resNode.children!.push(tasksFolder);
