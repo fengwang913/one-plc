@@ -1,0 +1,29 @@
+.theia-example-tree-node .a {
+    padding-right: 4px
+}
+
+/* 确保容器撑满父级高度 */
+.theia-plc-explorer {
+    height: 100%;
+    width: 100%;
+    background-color: var(--theia-layout-color0);
+    overflow: hidden;
+}
+
+/* 确保内部 SplitPanel 也能撑满 */
+.theia-plc-explorer .p-SplitPanel {
+    height: 100%;
+    width: 100%;
+}
+
+/* 强制显示图标 */
+.theia-tree-node .plc-node-pouvariables .theia-composite-node-expansion-icon::before,
+.theia-tree-node .plc-node-pouvariables .theia-tree-node-icon::before {
+    content: "\f022"; /* fa-list */
+    font-family: 'FontAwesome';
+}
+
+/* 针对叶子节点（Task/Variables/Body）隐藏箭头 */
+.theia-tree-node:not(.theia-mod-expandable) > .theia-tree-node-content > .theia-composite-node-expansion-icon {
+    display: none !important;
+}

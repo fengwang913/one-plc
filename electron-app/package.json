@@ -1,0 +1,72 @@
+{
+  "private": true,
+  "name": "electron-app",
+  "version": "0.0.0",
+  "main": "lib/backend/electron-main.js",
+  "dependencies": {
+    "@theia/core": "1.60.0",
+    "@theia/editor": "1.60.0",
+    "@theia/electron": "1.60.0",
+    "@theia/filesystem": "1.60.0",
+    "@theia/markers": "1.60.0",
+    "@theia/messages": "1.60.0",
+    "@theia/monaco": "1.60.0",
+    "@theia/navigator": "1.60.0",
+    "@theia/preferences": "1.60.0",
+    "@theia/process": "1.60.0",
+    "@theia/terminal": "1.60.0",
+    "@theia/workspace": "1.60.0",
+    "plc": "0.0.0"
+  },
+  "devDependencies": {
+    "@theia/cli": "1.60.0",
+    "electron": "^30.1.2",
+    "electron-rebuild": "^3.2.9"
+  },
+  "scripts": {
+    "bundle": "yarn rebuild && theia build --mode development",
+    "rebuild": "theia rebuild:electron --cacheRoot ..",
+    "start": "theia start",
+    "watch": "yarn rebuild && theia build --watch --mode development"
+  },
+  "theia": {
+    "target": "electron"
+  },
+  "build": {
+    "productName": "ONE PLC",
+    "appId": "com.ONE.ONEplc",
+    "asar": true,
+    "asarUnpack": [
+      "**/*.node",
+      "**/node_modules/node-pty/**"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "resources/icon.ico",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "files": [
+      "lib/**/*",
+      "bundle/**/*",
+      "src/browser/style/**/*",
+      "index.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../plc/lib",
+        "to": "plugins/plc/lib"
+      }
+    ]
+  }
+}
